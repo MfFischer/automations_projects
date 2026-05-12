@@ -1,0 +1,261 @@
+{
+  "name": "02 – Quote Follow-Up Day 3 & Day 7 (Demo)",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": { "item": [{ "mode": "everyMinute" }] },
+        "documentId": { "__rl": true, "value": "YOUR_GOOGLE_SHEET_ID", "mode": "id" },
+        "sheetName":  { "__rl": true, "value": "Quote Log", "mode": "name" },
+        "event": "rowAdded",
+        "options": {}
+      },
+      "id": "sheet-trigger",
+      "name": "New Quote Added to Sheet",
+      "type": "n8n-nodes-base.googleSheetsTrigger",
+      "typeVersion": 4,
+      "position": [100, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate the new quote row has required fields\nconst row = $json;\nconst errors = [];\n\nif (!row.client_name)  errors.push('missing client_name');\nif (!row.sent_date)    errors.push('missing sent_date');\nif (!row.client_phone && !row.client_email) errors.push('missing contact (phone or email)');\n\nif (errors.length > 0) {\n  console.log('Row skipped:', errors.join(', '));\n  return [];\n}\n\n// Set initial status if missing\nconst quote = {\n  ...row,\n  status:         row.status        || 'sent',\n  quote_id:       row.quote_id      || `Q-${Date.now()}`,\n  sent_date:      row.sent_date     || new Date().toISOString().split('T')[0],\n  followup1_sent: row.followup1_sent || 'false',\n  followup2_sent: row.followup2_sent || 'false'\n};\n\nreturn [{ json: quote }];"
+      },
+      "id": "validate-row",
+      "name": "Validate Quote Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [300, 300]
+    },
+    {
+      "parameters": {
+        "amount": 3,
+        "unit":   "days"
+      },
+      "id": "wait-3-days",
+      "name": "Wait 3 Days",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [500, 300],
+      "webhookId": "wait-3d-webhook"
+    },
+    {
+      "parameters": {
+        "operation": "readAllRows",
+        "documentId": { "__rl": true, "value": "YOUR_GOOGLE_SHEET_ID", "mode": "id" },
+        "sheetName":  { "__rl": true, "value": "Quote Log", "mode": "name" },
+        "options": {}
+      },
+      "id": "recheck-sheet-1",
+      "name": "Re-read Sheet (Day 3 Check)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Find this quote's current status\nconst quoteId = $('Validate Quote Row').first().json.quote_id;\nconst allRows = $input.all();\nconst current = allRows.find(r => r.json.quote_id === quoteId);\n\nif (!current) return [];\n\nreturn [{ json: current.json }];"
+      },
+      "id": "find-current-row-1",
+      "name": "Get Current Status (Day 3)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [{
+            "id": "still-sent",
+            "leftValue":  "={{ $json.status }}",
+            "rightValue": "sent",
+            "operator": { "type": "string", "operation": "equals" }
+          }],
+          "combinator": "and"
+        }
+      },
+      "id": "still-open-1",
+      "name": "Still Open? (Day 3)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1100, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Day-3 follow-up message (German)\nconst d  = $json;\nconst cn = d.company_name || 'Ihr Handwerksbetrieb';\nconst cp = d.company_phone || '';\nconst ce = d.company_email || '';\n\nconst sms = `Guten Tag ${d.client_name}, wir wollten kurz nachfragen, ob Sie unser Angebot vom ${d.sent_date} (${d.quote_amount ? d.quote_amount + ' €' : ''}) erhalten haben. Bei Fragen freuen wir uns auf Ihre Nachricht. – ${cn} ${cp}`.trim();\n\nconst emailSubject = `Ihr Angebot von ${cn} – Kurze Rückfrage`;\nconst emailBody    = `Sehr geehrte/r ${d.client_name},\n\nwir haben Ihnen vor einigen Tagen ein Angebot zugesandt und möchten sicherstellen, dass Sie es erhalten haben.\n\nAngebot vom: ${d.sent_date}${d.quote_amount ? '\\nAngebotssumme: ' + d.quote_amount + ' €' : ''}\n\nFür Rückfragen stehen wir Ihnen gerne zur Verfügung:\n📞 ${cp}   📧 ${ce}\n\nMit freundlichen Grüßen,\n${cn}`;\n\nreturn [{ json: { ...d, sms_message: sms, email_subject: emailSubject, email_body: emailBody, followup_day: '3' } }];"
+      },
+      "id": "build-followup1",
+      "name": "Build Follow-Up 1 Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1300, 260]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SENDER_EMAIL }}",
+        "toEmail":   "={{ $json.client_email }}",
+        "subject":   "={{ $json.email_subject }}",
+        "emailType": "text",
+        "message":   "={{ $json.email_body }}",
+        "options": {}
+      },
+      "id": "send-followup1",
+      "name": "Send Follow-Up 1 Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1500, 260]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": { "__rl": true, "value": "YOUR_GOOGLE_SHEET_ID", "mode": "id" },
+        "sheetName":  { "__rl": true, "value": "Quote Log", "mode": "name" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "followup1_sent": "true",
+            "followup1_at":   "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": ["quote_id"],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "update-followup1",
+      "name": "Mark Follow-Up 1 Sent",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [1700, 260]
+    },
+    {
+      "parameters": {
+        "amount": 4,
+        "unit":   "days"
+      },
+      "id": "wait-4-more-days",
+      "name": "Wait 4 More Days",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [1900, 260],
+      "webhookId": "wait-4d-webhook"
+    },
+    {
+      "parameters": {
+        "operation": "readAllRows",
+        "documentId": { "__rl": true, "value": "YOUR_GOOGLE_SHEET_ID", "mode": "id" },
+        "sheetName":  { "__rl": true, "value": "Quote Log", "mode": "name" },
+        "options": {}
+      },
+      "id": "recheck-sheet-2",
+      "name": "Re-read Sheet (Day 7 Check)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [2100, 260]
+    },
+    {
+      "parameters": {
+        "jsCode": "const quoteId = $('Validate Quote Row').first().json.quote_id;\nconst current = $input.all().find(r => r.json.quote_id === quoteId);\nif (!current) return [];\nreturn [{ json: current.json }];"
+      },
+      "id": "find-current-row-2",
+      "name": "Get Current Status (Day 7)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2300, 260]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [{
+            "id": "still-sent-2",
+            "leftValue":  "={{ $json.status }}",
+            "rightValue": "sent",
+            "operator": { "type": "string", "operation": "equals" }
+          }],
+          "combinator": "and"
+        }
+      },
+      "id": "still-open-2",
+      "name": "Still Open? (Day 7)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2500, 260]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d  = $json;\nconst cn = d.company_name || 'Ihr Handwerksbetrieb';\nconst cp = d.company_phone || '';\n\nconst emailSubject = `Letzte Erinnerung – Angebot ${cn}`;\nconst emailBody    = `Sehr geehrte/r ${d.client_name},\n\ndies ist unsere letzte Erinnerung bezüglich unseres Angebots vom ${d.sent_date}.\n\nFalls Sie den Auftrag bereits vergeben haben oder kein Interesse mehr besteht – kein Problem, eine kurze Rückmeldung wäre trotzdem sehr nett.\n\nSollten Sie doch noch Interesse haben, erreichen Sie uns unter:\n📞 ${cp}\n\nHerzliche Grüße,\n${cn}`;\n\nreturn [{ json: { ...d, email_subject: emailSubject, email_body: emailBody, followup_day: '7' } }];"
+      },
+      "id": "build-followup2",
+      "name": "Build Follow-Up 2 Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2700, 220]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SENDER_EMAIL }}",
+        "toEmail":   "={{ $json.client_email }}",
+        "subject":   "={{ $json.email_subject }}",
+        "emailType": "text",
+        "message":   "={{ $json.email_body }}",
+        "options": {}
+      },
+      "id": "send-followup2",
+      "name": "Send Follow-Up 2 Email (Final)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2900, 220]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": { "__rl": true, "value": "YOUR_GOOGLE_SHEET_ID", "mode": "id" },
+        "sheetName":  { "__rl": true, "value": "Quote Log", "mode": "name" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "followup2_sent": "true",
+            "followup2_at":   "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": ["quote_id"],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "update-followup2",
+      "name": "Mark Follow-Up 2 Sent",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [3100, 220]
+    }
+  ],
+  "connections": {
+    "New Quote Added to Sheet":  { "main": [[{ "node": "Validate Quote Row",          "type": "main", "index": 0 }]] },
+    "Validate Quote Row":        { "main": [[{ "node": "Wait 3 Days",                  "type": "main", "index": 0 }]] },
+    "Wait 3 Days":               { "main": [[{ "node": "Re-read Sheet (Day 3 Check)", "type": "main", "index": 0 }]] },
+    "Re-read Sheet (Day 3 Check)":{ "main": [[{ "node": "Get Current Status (Day 3)", "type": "main", "index": 0 }]] },
+    "Get Current Status (Day 3)":{ "main": [[{ "node": "Still Open? (Day 3)",         "type": "main", "index": 0 }]] },
+    "Still Open? (Day 3)": {
+      "main": [
+        [{ "node": "Build Follow-Up 1 Message", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Build Follow-Up 1 Message": { "main": [[{ "node": "Send Follow-Up 1 Email",       "type": "main", "index": 0 }]] },
+    "Send Follow-Up 1 Email":    { "main": [[{ "node": "Mark Follow-Up 1 Sent",         "type": "main", "index": 0 }]] },
+    "Mark Follow-Up 1 Sent":     { "main": [[{ "node": "Wait 4 More Days",              "type": "main", "index": 0 }]] },
+    "Wait 4 More Days":          { "main": [[{ "node": "Re-read Sheet (Day 7 Check)",  "type": "main", "index": 0 }]] },
+    "Re-read Sheet (Day 7 Check)":{ "main": [[{ "node": "Get Current Status (Day 7)", "type": "main", "index": 0 }]] },
+    "Get Current Status (Day 7)":{ "main": [[{ "node": "Still Open? (Day 7)",         "type": "main", "index": 0 }]] },
+    "Still Open? (Day 7)": {
+      "main": [
+        [{ "node": "Build Follow-Up 2 Message",      "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Build Follow-Up 2 Message":       { "main": [[{ "node": "Send Follow-Up 2 Email (Final)", "type": "main", "index": 0 }]] },
+    "Send Follow-Up 2 Email (Final)":  { "main": [[{ "node": "Mark Follow-Up 2 Sent",           "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "tags": ["demo", "quote", "trades", "electrician", "bad-nauheim"]
+}
