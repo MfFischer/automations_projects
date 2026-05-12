@@ -1,0 +1,139 @@
+{
+  "name": "01 – Appointment Reminder 48h & 24h (EU/DSGVO – Brevo)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 15 }]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [100, 300]
+    },
+    {
+      "parameters": {
+        "operation": "readAllRows",
+        "documentId": { "__rl": true, "value": "YOUR_GOOGLE_SHEET_ID", "mode": "id" },
+        "sheetName": { "__rl": true, "value": "Appointments", "mode": "name" },
+        "options": {}
+      },
+      "id": "read-appointments",
+      "name": "Read Appointments Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [300, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Filter appointments needing 48h or 24h reminders\nconst now = new Date();\nconst results = [];\n\nfor (const item of $input.all()) {\n  const row = item.json;\n\n  if (!row.appointment_datetime || !row.patient_email) continue;\n\n  const apptTime  = new Date(row.appointment_datetime);\n  const hoursLeft = (apptTime - now) / (1000 * 60 * 60);\n\n  const needs48h = hoursLeft >= 47 && hoursLeft <= 49 && row.reminded_48h !== 'true';\n  const needs24h = hoursLeft >= 23 && hoursLeft <= 25 && row.reminded_24h !== 'true';\n\n  if (!needs48h && !needs24h) continue;\n\n  const fmt = (d, opts) => d.toLocaleDateString('de-DE', opts);\n  const fmtTime = t => t.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });\n\n  results.push({ json: {\n    ...row,\n    reminder_type:  needs48h ? '48h' : '24h',\n    hours_until:    Math.round(hoursLeft),\n    appt_formatted: fmt(apptTime, { weekday:'long', day:'2-digit', month:'long', year:'numeric' }),\n    time_formatted: fmtTime(apptTime)\n  }});\n}\n\nreturn results;"
+      },
+      "id": "filter-reminders",
+      "name": "Filter – Needs Reminder?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build German email + Brevo API payload\nconst d   = $json;\nconst h48 = d.reminder_type === '48h';\nconst pn  = d.practice_name    || $env.PRACTICE_NAME    || 'Ihre Praxis';\nconst pa  = d.practice_address || $env.PRACTICE_ADDRESS || 'Unsere Praxis';\nconst pp  = d.practice_phone   || $env.PRACTICE_PHONE   || '';\nconst pe  = d.practice_email   || $env.PRACTICE_EMAIL   || '';\nconst pat = d.patient_name     || 'Sie';\n\nconst subject = h48\n  ? `Ihre Terminbestätigung – ${pn}`\n  : `Erinnerung: Ihr Termin morgen – ${pn}`;\n\nconst body = h48\n  ? `Guten Tag ${pat},\n\nwir möchten Sie freundlich an Ihren bevorstehenden Termin erinnern:\n\n📅 ${d.appt_formatted}, ${d.time_formatted} Uhr\n📍 ${pa}\n\nFalls Sie den Termin nicht wahrnehmen können, bitten wir Sie um\neine kurze Rückmeldung:\n📞 ${pp}   📧 ${pe}\n\nWir freuen uns auf Sie!\n\nMit freundlichen Grüßen,\n${pn}`\n  : `Guten Tag ${pat},\n\nnur eine kurze Erinnerung: Ihr Termin ist morgen.\n\n📅 ${d.appt_formatted}, ${d.time_formatted} Uhr\n📍 ${pa}\n\nBei Fragen: ${pp}\n\nBis morgen!\n${pn}`;\n\nconst brevoPayload = JSON.stringify({\n  sender: { name: pn, email: $env.SENDER_EMAIL },\n  to: [{ email: d.patient_email, name: pat }],\n  subject: subject,\n  textContent: body\n});\n\nreturn [{ json: { ...d, email_subject: subject, email_body: body,\n  sheet_col: h48 ? 'reminded_48h' : 'reminded_24h',\n  brevo_payload: brevoPayload } }];"
+      },
+      "id": "build-message",
+      "name": "Build German Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.brevo.com/v3/smtp/email",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.BREVO_API_KEY }}"
+            },
+            {
+              "name": "accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.brevo_payload }}",
+        "options": {}
+      },
+      "id": "send-email-brevo",
+      "name": "Send via Brevo (EU)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": { "__rl": true, "value": "YOUR_GOOGLE_SHEET_ID", "mode": "id" },
+        "sheetName":  { "__rl": true, "value": "Appointments", "mode": "name" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "reminded_48h":     "={{ $json.sheet_col === 'reminded_48h' ? 'true' : $json.reminded_48h }}",
+            "reminded_24h":     "={{ $json.sheet_col === 'reminded_24h' ? 'true' : $json.reminded_24h }}",
+            "last_reminded_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": ["appointment_id"],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "update-sheet",
+      "name": "Mark Reminded in Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [1100, 300]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": { "__rl": true, "value": "YOUR_GOOGLE_SHEET_ID", "mode": "id" },
+        "sheetName":  { "__rl": true, "value": "Send Log", "mode": "name" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp":        "={{ new Date().toISOString() }}",
+            "patient_name":     "={{ $json.patient_name }}",
+            "patient_email":    "={{ $json.patient_email }}",
+            "reminder_type":    "={{ $json.reminder_type }}",
+            "appointment_time": "={{ $json.appointment_datetime }}",
+            "status":           "sent"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "log-send",
+      "name": "Log to Send Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [1300, 300]
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes":          { "main": [[{ "node": "Read Appointments Sheet",  "type": "main", "index": 0 }]] },
+    "Read Appointments Sheet":   { "main": [[{ "node": "Filter – Needs Reminder?", "type": "main", "index": 0 }]] },
+    "Filter – Needs Reminder?":  { "main": [[{ "node": "Build German Email",       "type": "main", "index": 0 }]] },
+    "Build German Email":        { "main": [[{ "node": "Send via Brevo (EU)",       "type": "main", "index": 0 }]] },
+    "Send via Brevo (EU)":       { "main": [[{ "node": "Mark Reminded in Sheet",   "type": "main", "index": 0 }]] },
+    "Mark Reminded in Sheet":    { "main": [[{ "node": "Log to Send Log",           "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "tags": ["eu", "dsgvo", "brevo", "appointment", "healthcare", "bad-nauheim"]
+}
