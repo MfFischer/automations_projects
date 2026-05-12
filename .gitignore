@@ -1,0 +1,17 @@
+# Environment — never commit real values
+.env
+*.env
+!*.env.example
+
+# Dev/internal files
+SETUP.bat
+**/CLAUDE.md
+**/templates/
+
+# Local n8n data directory
+.n8n/
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
