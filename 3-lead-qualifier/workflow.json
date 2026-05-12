@@ -1,0 +1,233 @@
+{
+  "name": "03 – Lead Qualifier + Auto-Reply + Agent Alert (Demo)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path":       "lead-qualifier",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-lead",
+      "name": "New Lead Arrives (Webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [100, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse the incoming lead from any source\n// Supports: Immoscout24, website form, manual entry\nconst body = $json.body || $json;\n\nconst lead = {\n  lead_id:        `LEAD-${Date.now()}`,\n  received_at:    new Date().toISOString(),\n  name:           body.name         || body.vorname + ' ' + body.nachname || body.contact_name || 'Unbekannt',\n  email:          body.email        || body.e_mail  || '',\n  phone:          body.phone        || body.telefon || body.mobile || '',\n  message:        body.message      || body.nachricht || body.text || '',\n  property_ref:   body.property_ref || body.objekt_id || body.listing_id || '',\n  source:         body.source       || 'website',\n  budget:         body.budget       || '',\n  timeline:       body.timeline     || '',\n  purpose:        body.purpose      || '',\n  form_submitted: 'false',\n  lead_score:     0\n};\n\nif (!lead.email && !lead.phone) {\n  return [{ json: { ...lead, error: 'no_contact', skip: true } }];\n}\n\nreturn [{ json: lead }];"
+      },
+      "id": "parse-lead",
+      "name": "Parse Incoming Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [300, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ received: true, lead_id: $json.lead_id }) }}"
+      },
+      "id": "ack-webhook",
+      "name": "Acknowledge Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [300, 480]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": { "__rl": true, "value": "YOUR_GOOGLE_SHEET_ID", "mode": "id" },
+        "sheetName":  { "__rl": true, "value": "Leads", "mode": "name" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "lead_id":        "={{ $json.lead_id }}",
+            "received_at":    "={{ $json.received_at }}",
+            "name":           "={{ $json.name }}",
+            "email":          "={{ $json.email }}",
+            "phone":          "={{ $json.phone }}",
+            "message":        "={{ $json.message }}",
+            "property_ref":   "={{ $json.property_ref }}",
+            "source":         "={{ $json.source }}",
+            "form_submitted": "false",
+            "lead_score":     "0",
+            "status":         "new"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "log-lead",
+      "name": "Log Lead to Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build German auto-reply with qualification form link\nconst d       = $json;\nconst agency  = $env.AGENCY_NAME  || 'Ihre Immobilienagentur';\nconst agent   = $env.AGENT_NAME   || '';\nconst phone   = $env.AGENT_PHONE  || '';\nconst formUrl = $env.QUAL_FORM_URL || 'https://forms.gle/IHRE_FORM_URL';\n\nconst subject = `Ihre Anfrage bei ${agency} – wir melden uns gleich!`;\nconst body    = `Guten Tag ${d.name},\n\nvielen Dank für Ihre Anfrage! Wir haben sie erhalten und melden uns schnellstmöglich bei Ihnen.\n\nDamit wir Ihnen noch besser helfen können, bitten wir Sie, kurz 3 Fragen zu beantworten (dauert 1 Minute):\n\n👉 ${formUrl}\n\nFalls Sie uns lieber direkt erreichen möchten:\n📞 ${phone}\n\nMit freundlichen Grüßen,\n${agent}\n${agency}`;\n\nreturn [{ json: { ...d, auto_reply_subject: subject, auto_reply_body: body } }];"
+      },
+      "id": "build-autoreply",
+      "name": "Build German Auto-Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SENDER_EMAIL }}",
+        "toEmail":   "={{ $json.email }}",
+        "subject":   "={{ $json.auto_reply_subject }}",
+        "emailType": "text",
+        "message":   "={{ $json.auto_reply_body }}",
+        "options": {}
+      },
+      "id": "send-autoreply",
+      "name": "Send Instant Auto-Reply",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "amount": 48,
+        "unit":   "hours"
+      },
+      "id": "wait-48h",
+      "name": "Wait 48 Hours",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [1100, 300],
+      "webhookId": "wait-48h-webhook"
+    },
+    {
+      "parameters": {
+        "operation": "readAllRows",
+        "documentId": { "__rl": true, "value": "YOUR_GOOGLE_SHEET_ID", "mode": "id" },
+        "sheetName":  { "__rl": true, "value": "Leads", "mode": "name" },
+        "options": {}
+      },
+      "id": "recheck-lead",
+      "name": "Re-read Leads Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [1300, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Find this lead's current row and score it\nconst leadId  = $('Parse Incoming Lead').first().json.lead_id;\nconst current = $input.all().find(r => r.json.lead_id === leadId);\nif (!current) return [];\n\nconst row = current.json;\n\n// Scoring based on form answers\nlet score = 0;\nif (row.budget === 'over_400k')       score += 3;\nelse if (row.budget === '200k_400k')  score += 2;\nelse if (row.budget === 'under_200k') score += 1;\n\nif (row.timeline === 'under_3_months') score += 3;\nelse if (row.timeline === '3_6_months')score += 2;\nelse if (row.timeline === '6_12_months')score += 1;\n\nif (row.purpose === 'own_use')   score += 2;\nif (row.purpose === 'investment') score += 1;\n\nif (row.phone && row.phone.length > 5) score += 1;\nif (row.property_ref)                  score += 2;\n\nconst tier = score >= 7 ? 'HOT 🔥' : score >= 4 ? 'WARM ☀️' : 'COLD ❄️';\n\nreturn [{ json: {\n  ...row,\n  lead_score: score,\n  lead_tier:  tier,\n  form_done:  row.form_submitted === 'true'\n} }];"
+      },
+      "id": "score-lead",
+      "name": "Score Lead (0–10)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1500, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [{
+            "id": "hot-check",
+            "leftValue":  "={{ $json.lead_score }}",
+            "rightValue": 7,
+            "operator": { "type": "number", "operation": "gte" }
+          }],
+          "combinator": "and"
+        }
+      },
+      "id": "is-hot",
+      "name": "Hot Lead? (Score ≥ 7)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1700, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SENDER_EMAIL }}",
+        "toEmail":   "={{ $env.AGENT_EMAIL }}",
+        "subject":   "=🔥 HEISSER LEAD – {{ $json.name }} (Score: {{ $json.lead_score }}/10)",
+        "emailType": "text",
+        "message":   "=HEISSER LEAD – SOFORT ANRUFEN\n\nName:     {{ $json.name }}\nTelefon:  {{ $json.phone }}\nE-Mail:   {{ $json.email }}\nScore:    {{ $json.lead_score }}/10 ({{ $json.lead_tier }})\nBudget:   {{ $json.budget }}\nZeitraum: {{ $json.timeline }}\nZweck:    {{ $json.purpose }}\nObjekt:   {{ $json.property_ref }}\n\nUrsprüngliche Nachricht:\n{{ $json.message }}\n\nEingegangen: {{ $json.received_at }}",
+        "options": {}
+      },
+      "id": "alert-agent-hot",
+      "name": "Alert Agent – HOT Lead",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1900, 220]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SENDER_EMAIL }}",
+        "toEmail":   "={{ $env.AGENT_EMAIL }}",
+        "subject":   "=☀️ Neuer Lead – {{ $json.name }} (Score: {{ $json.lead_score }}/10)",
+        "emailType": "text",
+        "message":   "=WARMER LEAD – Diese Woche kontaktieren\n\nName:     {{ $json.name }}\nTelefon:  {{ $json.phone }}\nE-Mail:   {{ $json.email }}\nScore:    {{ $json.lead_score }}/10 ({{ $json.lead_tier }})\nBudget:   {{ $json.budget }}\n\nUrsprüngliche Nachricht:\n{{ $json.message }}",
+        "options": {}
+      },
+      "id": "alert-agent-warm",
+      "name": "Alert Agent – WARM Lead",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1900, 380]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": { "__rl": true, "value": "YOUR_GOOGLE_SHEET_ID", "mode": "id" },
+        "sheetName":  { "__rl": true, "value": "Leads", "mode": "name" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "lead_score": "={{ $json.lead_score }}",
+            "lead_tier":  "={{ $json.lead_tier }}",
+            "status":     "={{ $json.lead_score >= 7 ? 'hot' : $json.lead_score >= 4 ? 'warm' : 'cold' }}",
+            "scored_at":  "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": ["lead_id"],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "update-score",
+      "name": "Update Score in Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [2100, 300]
+    }
+  ],
+  "connections": {
+    "New Lead Arrives (Webhook)": {
+      "main": [
+        [{ "node": "Parse Incoming Lead", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse Incoming Lead": {
+      "main": [
+        [{ "node": "Acknowledge Webhook",     "type": "main", "index": 0 }],
+        [{ "node": "Log Lead to Google Sheet","type": "main", "index": 0 }]
+      ]
+    },
+    "Log Lead to Google Sheet": { "main": [[{ "node": "Build German Auto-Reply", "type": "main", "index": 0 }]] },
+    "Build German Auto-Reply":  { "main": [[{ "node": "Send Instant Auto-Reply", "type": "main", "index": 0 }]] },
+    "Send Instant Auto-Reply":  { "main": [[{ "node": "Wait 48 Hours",           "type": "main", "index": 0 }]] },
+    "Wait 48 Hours":            { "main": [[{ "node": "Re-read Leads Sheet",     "type": "main", "index": 0 }]] },
+    "Re-read Leads Sheet":      { "main": [[{ "node": "Score Lead (0–10)",       "type": "main", "index": 0 }]] },
+    "Score Lead (0–10)":        { "main": [[{ "node": "Hot Lead? (Score ≥ 7)",  "type": "main", "index": 0 }]] },
+    "Hot Lead? (Score ≥ 7)": {
+      "main": [
+        [{ "node": "Alert Agent – HOT Lead",  "type": "main", "index": 0 }],
+        [{ "node": "Alert Agent – WARM Lead", "type": "main", "index": 0 }]
+      ]
+    },
+    "Alert Agent – HOT Lead":  { "main": [[{ "node": "Update Score in Sheet", "type": "main", "index": 0 }]] },
+    "Alert Agent – WARM Lead": { "main": [[{ "node": "Update Score in Sheet", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "tags": ["demo", "lead-qualifier", "real-estate", "bad-nauheim"]
+}
